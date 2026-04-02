@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Void Collapse
+Description=A cinematic boot animation — singularity pulse, plasma orb implosion, particle logo assembly, orbital progress arc. Built for ArcOS.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/void-collapse
+ScriptFile=/usr/share/plymouth/themes/void-collapse/void-collapse.script

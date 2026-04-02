@@ -1,0 +1,423 @@
+// ============================================================
+//  VOID COLLAPSE — Plymouth Theme
+//  by arclen | github.com/arclen-dev/arcos
+//
+//  Timeline (4.5s at 50fps = ~225 frames):
+//   Phase 1 [0.0–0.3s  / f0–f15]   : Black. Single dot pulse.
+//   Phase 2 [0.3–1.2s  / f15–f60]  : Plasma orb expansion.
+//   Phase 3 [1.2–1.8s  / f60–f90]  : Orb implosion + shockwave.
+//   Phase 4 [1.8–3.2s  / f90–f160] : Particle convergence → logo.
+//   Phase 5 [3.2–4.2s  / f160–f210]: Orbital arc (progress).
+//   Phase 6 [4.2–4.5s  / f210–f225]: Evaporate upward. Done.
+// ============================================================
+
+// ── Screen dimensions ──────────────────────────────────────
+screen_width  = Window.GetWidth();
+screen_height = Window.GetHeight();
+cx = screen_width  / 2;
+cy = screen_height / 2;
+
+// ── Global timer ───────────────────────────────────────────
+frame = 0;
+boot_progress = 0;
+
+// ── Colour helpers ─────────────────────────────────────────
+// All drawing is done via sprite + generated images.
+// We pre-bake layers as canvas images using Image.Scale tricks
+// and opacity/position manipulation.
+
+// ── Background (permanent black) ───────────────────────────
+bg_image  = Image.Scale(Image("bg.png"), screen_width, screen_height);
+bg_sprite = Sprite(bg_image);
+bg_sprite.SetPosition(0, 0, -100);
+bg_sprite.SetOpacity(1);
+
+// ── Dot pulse (Phase 1) ────────────────────────────────────
+dot_sprite = Sprite(Image("dot.png"));
+dot_w = dot_sprite.GetImage().GetWidth();
+dot_sprite.SetPosition(cx - dot_w/2, cy - dot_w/2, 1);
+dot_sprite.SetOpacity(0);
+
+// ── Orb layers (Phase 2–3) ─────────────────────────────────
+// Three concentric glow rings — outer, mid, core.
+orb_outer_sprite = Sprite(Image("orb_outer.png"));
+orb_mid_sprite   = Sprite(Image("orb_mid.png"));
+orb_core_sprite  = Sprite(Image("orb_core.png"));
+
+orb_outer_w = orb_outer_sprite.GetImage().GetWidth();
+orb_mid_w   = orb_mid_sprite.GetImage().GetWidth();
+orb_core_w  = orb_core_sprite.GetImage().GetWidth();
+
+orb_outer_sprite.SetOpacity(0);
+orb_mid_sprite.SetOpacity(0);
+orb_core_sprite.SetOpacity(0);
+
+// ── Shockwave ring (Phase 3) ───────────────────────────────
+shock_sprite = Sprite(Image("shockwave.png"));
+shock_w = shock_sprite.GetImage().GetWidth();
+shock_sprite.SetOpacity(0);
+
+// ── Particle sprites (Phase 4) ────────────────────────────
+// 12 particle streaks converging toward center
+NUM_PARTICLES = 12;
+particles = [];
+particle_angles = [];
+particle_dist   = [];
+
+fun init_particles() {
+    local.i = 0;
+    while (i < NUM_PARTICLES) {
+        particles[i] = Sprite(Image("particle.png"));
+        particles[i].SetOpacity(0);
+        particle_angles[i] = (i * 30) * 3.14159 / 180; // evenly spaced 30° apart
+        particle_dist[i] = screen_width * 0.6;           // start far from center
+        i++;
+    }
+}
+init_particles();
+
+// ── Logo sprite (Phase 4 end) ──────────────────────────────
+logo_sprite = Sprite(Image("logo.png"));
+logo_w = logo_sprite.GetImage().GetWidth();
+logo_h = logo_sprite.GetImage().GetHeight();
+logo_sprite.SetPosition(cx - logo_w/2, cy - logo_h/2, 10);
+logo_sprite.SetOpacity(0);
+
+// ── Flash sprite (Phase 4 — particle impact flash) ─────────
+flash_sprite = Sprite(Image("flash.png"));
+flash_w = flash_sprite.GetImage().GetWidth();
+flash_sprite.SetPosition(cx - flash_w/2, cy - flash_w/2, 11);
+flash_sprite.SetOpacity(0);
+
+// ── Orbital arc progress (Phase 5) ────────────────────────
+arc_sprites = [];
+NUM_ARC_DOTS = 36; // dots around a circle to simulate arc
+fun init_arc() {
+    local.i = 0;
+    while (i < NUM_ARC_DOTS) {
+        arc_sprites[i] = Sprite(Image("arc_dot.png"));
+        arc_sprites[i].SetOpacity(0);
+        i++;
+    }
+}
+init_arc();
+
+// ── Evaporation particles (Phase 6) ───────────────────────
+evap_sprites = [];
+NUM_EVAP = 20;
+evap_y_offset = [];
+fun init_evap() {
+    local.i = 0;
+    while (i < NUM_EVAP) {
+        evap_sprites[i] = Sprite(Image("evap.png"));
+        evap_sprites[i].SetOpacity(0);
+        evap_y_offset[i] = (i * 7) % 40;
+        i++;
+    }
+}
+init_evap();
+
+// ── Easing helpers ─────────────────────────────────────────
+fun clamp(val, lo, hi) {
+    if (val < lo) return lo;
+    if (val > hi) return hi;
+    return val;
+}
+
+fun lerp(a, b, t) {
+    return a + (b - a) * t;
+}
+
+fun ease_out_cubic(t) {
+    local.u = 1 - t;
+    return 1 - (u * u * u);
+}
+
+fun ease_in_cubic(t) {
+    return t * t * t;
+}
+
+fun ease_in_out(t) {
+    if (t < 0.5) return 2 * t * t;
+    return 1 - (-2 * t + 2) * (-2 * t + 2) / 2;
+}
+
+// ── REFRESH CALLBACK — called 50x/sec ─────────────────────
+fun refresh_callback() {
+    frame++;
+    local.t = 0;
+    local.alpha = 0;
+
+    // ── Phase 1: Dot pulse [f0–f15] ───────────────────────
+    if (frame >= 1 && frame <= 8) {
+        t = (frame - 1) / 7.0;
+        dot_sprite.SetOpacity(ease_out_cubic(t));
+    } else if (frame > 8 && frame <= 15) {
+        t = (frame - 8) / 7.0;
+        dot_sprite.SetOpacity(1 - ease_in_cubic(t));
+    } else {
+        dot_sprite.SetOpacity(0);
+    }
+
+    // ── Phase 2: Orb expansion [f15–f60] ──────────────────
+    if (frame >= 15 && frame <= 60) {
+        t = clamp((frame - 15) / 45.0, 0, 1);
+        local.et = ease_out_cubic(t);
+
+        // Outer orb grows and brightens
+        local.outer_scale = lerp(0.05, 1.0, et);
+        local.outer_img = Image.Scale(
+            Image("orb_outer.png"),
+            Math.Int(orb_outer_w * outer_scale),
+            Math.Int(orb_outer_w * outer_scale)
+        );
+        local.ow = outer_img.GetWidth();
+        orb_outer_sprite.SetImage(outer_img);
+        orb_outer_sprite.SetPosition(cx - ow/2, cy - ow/2, 2);
+        orb_outer_sprite.SetOpacity(clamp(et * 1.2, 0, 0.6));
+
+        // Mid orb slightly delayed
+        if (frame >= 20) {
+            local.mt = clamp((frame - 20) / 40.0, 0, 1);
+            local.met = ease_out_cubic(mt);
+            local.mid_scale = lerp(0.05, 0.7, met);
+            local.mid_img = Image.Scale(
+                Image("orb_mid.png"),
+                Math.Int(orb_mid_w * mid_scale),
+                Math.Int(orb_mid_w * mid_scale)
+            );
+            local.mw = mid_img.GetWidth();
+            orb_mid_sprite.SetImage(mid_img);
+            orb_mid_sprite.SetPosition(cx - mw/2, cy - mw/2, 3);
+            orb_mid_sprite.SetOpacity(clamp(met * 1.3, 0, 0.8));
+        }
+
+        // Core (bright center)
+        if (frame >= 25) {
+            local.ct2 = clamp((frame - 25) / 35.0, 0, 1);
+            local.cet = ease_out_cubic(ct2);
+            local.core_scale = lerp(0.05, 0.4, cet);
+            local.core_img = Image.Scale(
+                Image("orb_core.png"),
+                Math.Int(orb_core_w * core_scale),
+                Math.Int(orb_core_w * core_scale)
+            );
+            local.ccw = core_img.GetWidth();
+            orb_core_sprite.SetImage(core_img);
+            orb_core_sprite.SetPosition(cx - ccw/2, cy - ccw/2, 4);
+            orb_core_sprite.SetOpacity(clamp(cet, 0, 1));
+        }
+
+        // Wobble: offset all orbs slightly using sine
+        local.wobble = Math.Sin(frame * 0.4) * 3;
+        orb_outer_sprite.SetPosition(
+            cx - orb_outer_sprite.GetImage().GetWidth()/2 + wobble,
+            cy - orb_outer_sprite.GetImage().GetWidth()/2 - wobble,
+            2
+        );
+    }
+
+    // ── Phase 3: Implosion + shockwave [f60–f90] ──────────
+    if (frame >= 60 && frame <= 75) {
+        t = clamp((frame - 60) / 15.0, 0, 1);
+        local.collapse_t = ease_in_cubic(t);
+
+        // Orbs shrink rapidly
+        local.s = 1 - collapse_t;
+        local.shrink_outer = Image.Scale(Image("orb_outer.png"), Math.Int(orb_outer_w * s * 1.0), Math.Int(orb_outer_w * s * 1.0));
+        local.so_w = shrink_outer.GetWidth();
+        orb_outer_sprite.SetImage(shrink_outer);
+        orb_outer_sprite.SetPosition(cx - so_w/2, cy - so_w/2, 2);
+        orb_outer_sprite.SetOpacity(1 - collapse_t);
+
+        local.shrink_mid = Image.Scale(Image("orb_mid.png"), Math.Int(orb_mid_w * s * 0.7), Math.Int(orb_mid_w * s * 0.7));
+        local.sm_w = shrink_mid.GetWidth();
+        orb_mid_sprite.SetImage(shrink_mid);
+        orb_mid_sprite.SetPosition(cx - sm_w/2, cy - sm_w/2, 3);
+        orb_mid_sprite.SetOpacity(1 - collapse_t);
+
+        local.shrink_core = Image.Scale(Image("orb_core.png"), Math.Int(orb_core_w * s * 0.4), Math.Int(orb_core_w * s * 0.4));
+        local.sc_w = shrink_core.GetWidth();
+        orb_core_sprite.SetImage(shrink_core);
+        orb_core_sprite.SetPosition(cx - sc_w/2, cy - sc_w/2, 4);
+        orb_core_sprite.SetOpacity(1 - t * 0.3);
+
+    } else if (frame > 75 && frame <= 90) {
+        // All orbs gone
+        orb_outer_sprite.SetOpacity(0);
+        orb_mid_sprite.SetOpacity(0);
+        orb_core_sprite.SetOpacity(0);
+    }
+
+    // Shockwave fires at f75
+    if (frame >= 75 && frame <= 90) {
+        t = clamp((frame - 75) / 15.0, 0, 1);
+        local.shock_scale = lerp(0.1, 2.5, ease_out_cubic(t));
+        local.shock_img = Image.Scale(
+            Image("shockwave.png"),
+            Math.Int(shock_w * shock_scale),
+            Math.Int(shock_w * shock_scale)
+        );
+        local.sw = shock_img.GetWidth();
+        shock_sprite.SetImage(shock_img);
+        shock_sprite.SetPosition(cx - sw/2, cy - sw/2, 5);
+        shock_sprite.SetOpacity(1 - t); // fades as it expands
+    } else {
+        shock_sprite.SetOpacity(0);
+    }
+
+    // Brief blackout f88–f92
+    if (frame >= 88 && frame <= 92) {
+        bg_sprite.SetOpacity(1);
+    }
+
+    // ── Phase 4: Particle convergence [f90–f160] ──────────
+    if (frame >= 90 && frame <= 155) {
+        t = clamp((frame - 90) / 65.0, 0, 1);
+        local.et4 = ease_in_out(t);
+        local.i = 0;
+        while (i < NUM_PARTICLES) {
+            // Each particle has a stagger delay (i * 2 frames)
+            local.pt = clamp((frame - 90 - i * 2) / 55.0, 0, 1);
+            if (pt > 0) {
+                local.pet = ease_in_cubic(pt);
+                // Distance shrinks from far to 0 (center)
+                local.dist = particle_dist[i] * (1 - pet);
+                local.px = cx + Math.Cos(particle_angles[i]) * dist;
+                local.py = cy + Math.Sin(particle_angles[i]) * dist;
+                local.p_img = Image("particle.png");
+                local.pw = p_img.GetWidth();
+                particles[i].SetPosition(px - pw/2, py - pw/2, 6);
+                // Fade in early, fade out as they arrive
+                if (pt < 0.7) {
+                    particles[i].SetOpacity(clamp(pt * 1.4, 0, 1));
+                } else {
+                    particles[i].SetOpacity(1 - clamp((pt - 0.7) / 0.3, 0, 1));
+                }
+            }
+            i++;
+        }
+    } else if (frame > 155) {
+        local.i = 0;
+        while (i < NUM_PARTICLES) {
+            particles[i].SetOpacity(0);
+            i++;
+        }
+    }
+
+    // Flash at f155 (particle impact)
+    if (frame >= 155 && frame <= 163) {
+        t = clamp((frame - 155) / 8.0, 0, 1);
+        flash_sprite.SetOpacity(1 - t);
+    } else {
+        flash_sprite.SetOpacity(0);
+    }
+
+    // Logo appears at f155, fades in + subtle scale up
+    if (frame >= 155 && frame <= 175) {
+        t = clamp((frame - 155) / 20.0, 0, 1);
+        local.et_logo = ease_out_cubic(t);
+        local.logo_scale = lerp(1.15, 1.0, et_logo); // slight zoom-in
+        local.scaled_logo = Image.Scale(
+            Image("logo.png"),
+            Math.Int(logo_w * logo_scale),
+            Math.Int(logo_h * logo_scale)
+        );
+        local.slw = scaled_logo.GetWidth();
+        local.slh = scaled_logo.GetHeight();
+        logo_sprite.SetImage(scaled_logo);
+        logo_sprite.SetPosition(cx - slw/2, cy - slh/2, 10);
+        logo_sprite.SetOpacity(et_logo);
+    } else if (frame > 175 && frame <= 210) {
+        // Gentle breathing pulse during progress arc
+        local.pulse = (Math.Sin(frame * 0.12) + 1) / 2; // 0..1
+        logo_sprite.SetOpacity(lerp(0.85, 1.0, pulse));
+    }
+
+    // ── Phase 5: Orbital arc [f160–f210] ──────────────────
+    if (frame >= 160 && frame <= 210) {
+        local.arc_t = clamp((frame - 160) / 50.0, 0, 1);
+        // Also incorporate boot_progress
+        local.arc_fill = Math.Max(arc_t, boot_progress);
+        local.active_dots = Math.Int(arc_fill * NUM_ARC_DOTS);
+        local.radius = logo_w * 0.72;
+        local.i = 0;
+        while (i < NUM_ARC_DOTS) {
+            local.angle = (i / NUM_ARC_DOTS) * 2 * 3.14159 - (3.14159 / 2); // start top
+            local.dot_x = cx + Math.Cos(angle) * radius;
+            local.dot_y = cy + Math.Sin(angle) * radius;
+            local.ad_img = Image("arc_dot.png");
+            local.adw = ad_img.GetWidth();
+            arc_sprites[i].SetPosition(dot_x - adw/2, dot_y - adw/2, 9);
+            if (i <= active_dots) {
+                // Lit dot — brighter at the leading edge
+                if (i == active_dots) {
+                    arc_sprites[i].SetOpacity(0.5 + (Math.Sin(frame * 0.3) + 1) * 0.25); // flicker lead
+                } else {
+                    arc_sprites[i].SetOpacity(0.85);
+                }
+            } else {
+                arc_sprites[i].SetOpacity(0.12); // dim unlit track
+            }
+            i++;
+        }
+    }
+
+    // ── Phase 6: Evaporate [f210–f225] ────────────────────
+    if (frame >= 210) {
+        t = clamp((frame - 210) / 15.0, 0, 1);
+        local.et6 = ease_in_cubic(t);
+
+        // Logo drifts up and fades
+        local.logo_drift = et6 * 40;
+        logo_sprite.SetPosition(cx - logo_w/2, cy - logo_h/2 - logo_drift, 10);
+        logo_sprite.SetOpacity(1 - et6);
+
+        // Arc dots fade
+        local.i = 0;
+        while (i < NUM_ARC_DOTS) {
+            arc_sprites[i].SetOpacity((1 - et6) * 0.85);
+            i++;
+        }
+
+        // Evaporation wisps rise from logo position
+        local.i = 0;
+        while (i < NUM_EVAP) {
+            local.evap_t = clamp(et6 - evap_y_offset[i] * 0.01, 0, 1);
+            local.evap_img = Image("evap.png");
+            local.ew = evap_img.GetWidth();
+            local.evap_x = cx - ew/2 + (i - NUM_EVAP/2) * 8;
+            local.evap_y = cy - evap_t * (60 + evap_y_offset[i] * 2);
+            evap_sprites[i].SetPosition(evap_x, evap_y, 12);
+            evap_sprites[i].SetOpacity(evap_t * (1 - evap_t) * 4); // bell curve
+            i++;
+        }
+
+        // Fade everything to black at the very end
+        if (t > 0.7) {
+            bg_sprite.SetOpacity(clamp((t - 0.7) / 0.3, 0, 1));
+        }
+    }
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+// ── BOOT PROGRESS ─────────────────────────────────────────
+fun boot_progress_callback(duration, progress) {
+    boot_progress = progress;
+}
+Plymouth.SetBootProgressFunction(boot_progress_callback);
+
+// ── PASSWORD PROMPT (minimal fallback) ────────────────────
+fun display_password_callback(prompt, bullets) {
+    local.msg = Image.Text(prompt, 0.8, 0.8, 0.9, 1, "Sans 10");
+    local.msg_sprite = Sprite(msg);
+    local.mw = msg.GetWidth();
+    local.mh = msg.GetHeight();
+    msg_sprite.SetPosition(cx - mw/2, cy + logo_h/2 + 30, 20);
+    msg_sprite.SetOpacity(1);
+}
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+// ── DISPLAY NORMAL (return from password) ─────────────────
+fun display_normal_callback() {}
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
